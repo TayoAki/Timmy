@@ -225,6 +225,8 @@ async function handle(tx: Tx, loaded: Loaded, ctx: Ctx, cmd: { id: string; actio
   if (a.type === 'trackBid') return { state, reject: 'Track a bid from the Bids screen.' };
   // Only Stripe says an invoice was paid online, through its signed events (payments/events.ts) or a check with it.
   if (a.type === 'invoicePayment') return { state, reject: 'Stripe says when an invoice is paid online.' };
+  // Merging moves what the server keeps for each project too (projects/belong.ts), so it goes through its own route.
+  if (a.type === 'mergeProject') return { state, reject: 'Merge projects from the project’s menu.' };
   // "Already approved" is the server's to know, never a screen's to say: the reducer skips a CRM or delegate hold
   // for an action that carries it, so whatever a client sends there is dropped.
   if ('approved' in a) delete (a as { approved?: unknown }).approved;

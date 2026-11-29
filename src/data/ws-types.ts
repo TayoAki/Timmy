@@ -266,6 +266,8 @@ export interface Project {
   notesDoc?: string;
   /** Files Timmy should read when drafting for this project. */
   sources: string[];
+  /** Archived by merging it into this one (src/state/projects-merge.ts). */
+  mergedInto?: ProjectId;
 }
 
 /* ───────────── AI library ───────────── */

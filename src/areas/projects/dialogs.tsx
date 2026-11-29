@@ -5,7 +5,9 @@ import { DocIcon } from '../../components/DocBits';
 import { AutoTextarea, Field, Modal } from '../../components/kit';
 import { NOW } from '../../data/mock';
 import type { Project, Prompt } from '../../data/ws-types';
-import { fmtDate } from '../../lib/format';
+import { fmtDate, plural } from '../../lib/format';
+import { api } from '../../live/api';
+import { isLive } from '../../live/clock';
 import { useStore, ws } from '../../state/store';
 import { decisionOps, patch, pathOf, put, uid } from '../../state/ws';
 import {
@@ -375,5 +377,84 @@ export function RemoveButton({ label, onClick }: { label: string; onClick: () =>
     <button type="button" className="icon-btn sm" aria-label={label} onClick={onClick}>
       <X size={14} />
     </button>
+  );
+}
+
+/**
+ * Merge this project into another: its mail, to-dos, pages and files, invoices and the rest move there, and this one
+ * is archived (src/state/projects-merge.ts). On a real workspace the server does it, with the files, meetings and
+ * people it keeps for each project (server/src/projects/belong.ts).
+ */
+export function MergeProjectDialog({ open, onClose, project }: { open: boolean; onClose: () => void; project: Project }) {
+  const { state, dispatch } = useStore();
+  const others = Object.values(state.ws.projects)
+    .filter((p) => p.status === 'active' && p.id !== project.id)
+    .sort((a, b) => a.num.localeCompare(b.num));
+  const [into, setInto] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (open) setInto('');
+  }, [open]);
+  const target = into ? state.ws.projects[into] : undefined;
+  const threads = state.threads.filter((t) => t.project === project.id).length;
+  const tasks = Object.values(state.ws.tasks).filter((t) => t.project === project.id).length;
+  const merge = async () => {
+    if (!target) return;
+    if (!isLive()) {
+      dispatch({ type: 'mergeProject', from: project.id, into: target.id });
+      onClose();
+      return;
+    }
+    setBusy(true);
+    try {
+      const r = await api.mergeProject(project.id, target.id);
+      dispatch({ type: 'toast', text: `Merged ${project.name} into ${target.name}: ${r.moved} moved, and ${project.name} is archived.` });
+      dispatch({ type: 'navigate', route: { view: 'project', id: target.id, tab: 'overview' } });
+      onClose();
+    } catch (e) {
+      dispatch({ type: 'toast', text: (e as Error).message, tone: 'warn' });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={`Merge ${project.name} into another project`}
+      description="For when two projects are really the same work."
+      footer={
+        <>
+          <button className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="btn btn-primary" disabled={!target || busy} onClick={() => void merge()}>
+            {target ? `Merge into ${target.name}` : 'Merge'}
+          </button>
+        </>
+      }
+    >
+      {others.length ? (
+        <>
+          <Field label="Merge into">
+            <select className="input" aria-label="Merge into" value={into} onChange={(e) => setInto(e.target.value)}>
+              <option value="">Choose a project…</option>
+              {others.map((p) => (
+                <option key={p.id} value={p.id}>
+                  [{p.num}] {p.name}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <p className="muted">
+            {plural(threads, 'thread')} and {plural(tasks, 'to-do')} move
+            {target ? ` to ${target.name}` : ''}, with the project’s pages, files, meetings and invoices
+            {isLive() ? ', and the people and companies whose mail goes to it' : ''}. {project.name} is archived and says where it went.
+          </p>
+        </>
+      ) : (
+        <p className="muted">There is no other open project to merge it into.</p>
+      )}
+    </Modal>
   );
 }

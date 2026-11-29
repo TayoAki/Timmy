@@ -5,7 +5,7 @@
  * it connects to; focus on it to see only that; filter by kind; search by name.
  * The data is what Timmy already keeps (server/src/ontology/map.ts); nothing new is read or stored.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Background, Controls, Handle, Position, ReactFlow, ReactFlowProvider, useReactFlow, type Edge, type Node, type NodeProps } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { ArrowRight, Building2, CalendarDays, FileText, FolderKanban, Handshake, Mail, Search, Users, X } from 'lucide-react';
@@ -45,6 +45,7 @@ const NODE_TYPES = { dot: Dot };
 export default function PeopleMap() {
   const [map, setMap] = useState<WorkspaceMap | null>(null);
   const [error, setError] = useState('');
+  const [round, setRound] = useState(0);
   useEffect(() => {
     let gone = false;
     api
@@ -54,7 +55,7 @@ export default function PeopleMap() {
     return () => {
       gone = true;
     };
-  }, []);
+  }, [round]);
   if (error)
     return (
       <p className="live-error" role="alert">
@@ -79,12 +80,12 @@ export default function PeopleMap() {
     );
   return (
     <ReactFlowProvider>
-      <MapView map={map} />
+      <MapView map={map} onChanged={() => setRound((n) => n + 1)} />
     </ReactFlowProvider>
   );
 }
 
-function MapView({ map }: { map: WorkspaceMap }) {
+function MapView({ map, onChanged }: { map: WorkspaceMap; onChanged: () => void }) {
   const { state, dispatch } = useStore();
   const flow = useReactFlow();
   const [shown, setShown] = useState<Set<MapNodeType>>(() => new Set(KINDS.map((k) => k.type)));
@@ -244,6 +245,15 @@ function MapView({ map }: { map: WorkspaceMap }) {
             onOpenThread={(id) => dispatch({ type: 'openThread', id })}
             onOpenProject={(id) => dispatch({ type: 'navigate', route: { view: 'project', id, tab: 'overview' } })}
             onOpenFile={(id, name) => setViewing({ id, name })}
+            belongs={
+              <Belongs
+                key={sel.id}
+                node={sel}
+                near={[...(neighbours.get(sel.id) ?? [])].map((id) => byId.get(id)!).filter(Boolean)}
+                companies={map.nodes.filter((n) => n.type === 'company')}
+                onChanged={onChanged}
+              />
+            }
           />
         )}
       </div>
@@ -279,6 +289,7 @@ function Details({
   onOpenThread,
   onOpenProject,
   onOpenFile,
+  belongs,
 }: {
   node: MapNode;
   near: MapNode[];
@@ -290,6 +301,7 @@ function Details({
   onOpenThread: (id: string) => void;
   onOpenProject: (id: string) => void;
   onOpenFile: (id: string, name: string) => void;
+  belongs?: ReactNode;
 }) {
   const kind = KINDS.find((k) => k.type === node.type)!;
   const groups = KINDS.map((k) => ({ ...k, items: near.filter((n) => n.type === k.type) })).filter((g) => g.items.length);
@@ -331,6 +343,7 @@ function Details({
           </button>
         )}
       </div>
+      {belongs}
       {threads.length > 0 && (
         <section>
           <h3>
@@ -366,4 +379,228 @@ function Details({
       ))}
     </aside>
   );
+}
+
+/**
+ * What the selected thing belongs to, and the controls to change it. What the person says here wins over what Timmy
+ * works out, from then on (server/src/projects/belong.ts):
+ *   - a file or a meeting: its project, or none;
+ *   - a person: the company they are at, or none;
+ *   - a person or a company: the projects their new mail is filed into (adding one files their mail that is in no
+ *     project yet);
+ *   - a project: merged into another.
+ */
+function Belongs({ node, near, companies, onChanged }: { node: MapNode; near: MapNode[]; companies: MapNode[]; onChanged: () => void }) {
+  const { state, dispatch } = useStore();
+  const [busy, setBusy] = useState(false);
+  const [other, setOther] = useState('');
+  const [askOther, setAskOther] = useState(false);
+  const [mergeInto, setMergeInto] = useState('');
+  const [confirming, setConfirming] = useState(false);
+  const projects = Object.values(state.ws.projects)
+    .filter((p) => p.status === 'active')
+    .sort((a, b) => a.num.localeCompare(b.num));
+  const nameOf = (id: string) => state.ws.projects[id]?.name ?? id;
+  const run = async (work: () => Promise<string>) => {
+    setBusy(true);
+    try {
+      const said = await work();
+      dispatch({ type: 'toast', text: said });
+      onChanged();
+    } catch (e) {
+      dispatch({ type: 'toast', text: (e as Error).message, tone: 'warn' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if ((node.type === 'file' || node.type === 'meeting') && node.ref) {
+    const current = near.find((n) => n.type === 'project')?.ref ?? '';
+    return (
+      <section className="pm-belongs" aria-label="What it belongs to">
+        <h3>
+          <FolderKanban size={13} aria-hidden /> Project
+        </h3>
+        <select
+          className="input"
+          aria-label={`Project for ${node.label}`}
+          value={current}
+          disabled={busy}
+          onChange={(e) => {
+            const to = e.target.value || null;
+            void run(async () => {
+              await api.mapPlaceItem(node.ref!, to);
+              return to ? `${node.label} is in ${nameOf(to)} now. Timmy leaves it there.` : `${node.label} is in no project now. Timmy won’t put it back.`;
+            });
+          }}
+        >
+          <option value="">No project</option>
+          {projects.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+      </section>
+    );
+  }
+
+  if (node.type === 'person' || node.type === 'company') {
+    const subject = node.type === 'person' ? `person:${node.ref}` : `org:${node.ref}`;
+    const claims = node.claims ?? [];
+    const currentCompany = node.company ? node.company.slice(8) : '';
+    return (
+      <section className="pm-belongs" aria-label="What it belongs to">
+        {node.type === 'person' && node.ref && (
+          <>
+            <h3>
+              <Building2 size={13} aria-hidden /> Company
+            </h3>
+            <select
+              className="input"
+              aria-label={`Company for ${node.label}`}
+              value={askOther ? '__other' : currentCompany}
+              disabled={busy}
+              onChange={(e) => {
+                if (e.target.value === '__other') return setAskOther(true);
+                setAskOther(false);
+                const to = e.target.value || null;
+                void run(async () => {
+                  await api.mapPlacePerson(node.ref!, to);
+                  return to
+                    ? `${node.label} is at ${companies.find((c) => c.ref === to)?.label ?? to} now. Their mail counts as that company’s.`
+                    : `${node.label} is at no company now. Their mail counts as theirs alone.`;
+                });
+              }}
+            >
+              <option value="">No company</option>
+              {companies.map((c) => (
+                <option key={c.id} value={c.ref}>
+                  {c.label} ({c.ref})
+                </option>
+              ))}
+              {currentCompany && !companies.some((c) => c.ref === currentCompany) && <option value={currentCompany}>{currentCompany}</option>}
+              <option value="__other">Another company…</option>
+            </select>
+            {askOther && (
+              <form
+                className="pm-other"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void run(async () => {
+                    const r = await api.mapPlacePerson(node.ref!, other);
+                    setAskOther(false);
+                    return `${node.label} is at ${r.company?.slice(4) ?? other} now.`;
+                  });
+                }}
+              >
+                <input className="input" aria-label="Company web address" placeholder="acme.com" value={other} onChange={(e) => setOther(e.target.value)} />
+                <button className="btn btn-sm" disabled={busy || !other.trim()}>
+                  Save
+                </button>
+              </form>
+            )}
+            <p className="pm-hint">{node.placed ? 'You set this.' : 'From their email address.'}</p>
+          </>
+        )}
+        <h3>
+          <FolderKanban size={13} aria-hidden /> New mail goes to
+        </h3>
+        {claims.length ? (
+          <ul className="pm-chips">
+            {claims.map((pid) => (
+              <li key={pid} className="pm-chip">
+                {nameOf(pid)}
+                <button
+                  type="button"
+                  aria-label={`Take ${node.label} out of ${nameOf(pid)}`}
+                  disabled={busy}
+                  onClick={() =>
+                    void run(async () => {
+                      await api.mapBelongs(subject, pid, false);
+                      return `${node.label}’s new mail won’t go to ${nameOf(pid)} any more. What is already there stays.`;
+                    })
+                  }
+                >
+                  <X size={12} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="pm-hint">No project yet.</p>
+        )}
+        <select
+          className="input"
+          aria-label={`Add ${node.label} to a project`}
+          value=""
+          disabled={busy}
+          onChange={(e) => {
+            const to = e.target.value;
+            if (!to) return;
+            void run(async () => {
+              const r = await api.mapBelongs(subject, to, true);
+              return `${node.label}’s new mail goes to ${nameOf(to)}${r.filed ? `, and ${r.filed} of their thread${r.filed === 1 ? '' : 's'} went there now` : ''}.`;
+            });
+          }}
+        >
+          <option value="">Add to a project…</option>
+          {projects
+            .filter((p) => !claims.includes(p.id))
+            .map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+        </select>
+      </section>
+    );
+  }
+
+  if (node.type === 'project' && node.ref) {
+    const others = projects.filter((p) => p.id !== node.ref);
+    if (!others.length) return null;
+    return (
+      <section className="pm-belongs" aria-label="Merge">
+        <h3>
+          <FolderKanban size={13} aria-hidden /> Merge into another project
+        </h3>
+        <select className="input" aria-label={`Merge ${node.label} into`} value={mergeInto} disabled={busy} onChange={(e) => (setMergeInto(e.target.value), setConfirming(false))}>
+          <option value="">Choose a project…</option>
+          {others.map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+        {mergeInto && (
+          <div className="pm-merge">
+            <p className="pm-hint">
+              Everything in {node.label} moves to {nameOf(mergeInto)}: its mail, to-dos, pages, files, meetings and invoices, and whose mail goes there. {node.label} is archived.
+            </p>
+            {confirming ? (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={busy}
+                onClick={() =>
+                  void run(async () => {
+                    const r = await api.mergeProject(node.ref!, mergeInto);
+                    return `Merged ${node.label} into ${nameOf(mergeInto)}: ${r.moved} moved.`;
+                  })
+                }
+              >
+                Merge {node.label} into {nameOf(mergeInto)}
+              </button>
+            ) : (
+              <button type="button" className="btn btn-sm" onClick={() => setConfirming(true)}>
+                Merge…
+              </button>
+            )}
+          </div>
+        )}
+      </section>
+    );
+  }
+  return null;
 }

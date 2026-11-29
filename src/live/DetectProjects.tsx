@@ -25,6 +25,12 @@ export default function DetectProjects({ onClose }: { onClose: () => void }) {
   const [scan, setScan] = useState<ProjectScan | null | undefined>(undefined);
   const [choices, setChoices] = useState<Record<string, Choice>>({});
   const [focus, setFocus] = useState<string | null>(null);
+  /** Files and meetings moved before keeping: item → another group, a project ('project:<id>'), or out of all (null). */
+  const [moves, setMoves] = useState<Record<string, string | null>>({});
+  const { state } = useStore();
+  const projects = Object.values(state.ws.projects)
+    .filter((p) => p.status === 'active')
+    .sort((a, b) => a.num.localeCompare(b.num));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -48,10 +54,12 @@ export default function DetectProjects({ onClose }: { onClose: () => void }) {
     };
   }, [scan?.id, scan?.status === 'running']);
 
-  // Everything found starts out kept, under the name Timmy gave it.
+  // Everything found starts out kept, under the name Timmy gave it; what is the same work as a project the workspace
+  // has starts out added to that project.
   useEffect(() => {
     if (scan?.status !== 'ready') return;
-    setChoices(Object.fromEntries(scan.proposals.map((p) => [p.id, { keep: true, name: p.name, into: '' }])));
+    setChoices(Object.fromEntries(scan.proposals.map((p) => [p.id, { keep: true, name: p.existing?.name ?? p.name, into: p.existing ? `project:${p.existing.id}` : '' }])));
+    setMoves({});
   }, [scan?.id, scan?.status]);
 
   const start = async () => {
@@ -75,9 +83,22 @@ export default function DetectProjects({ onClose }: { onClose: () => void }) {
         const c = choices[p.id]!;
         return { id: p.id, keep: c.keep || !!c.into, ...(c.name.trim() && c.name.trim() !== p.name ? { name: c.name.trim() } : {}), ...(c.into ? { into: c.into } : {}) };
       });
-      const r = await api.keepProjects(scan.id, sent);
-      const threads = r.created.reduce((n, c) => n + c.threads, 0);
-      dispatch({ type: 'toast', text: r.created.length ? `Created ${r.created.length === 1 ? r.created[0]!.name : `${r.created.length} projects`} and put ${threads} thread${threads === 1 ? '' : 's'} in ${r.created.length === 1 ? 'it' : 'them'}. New mail from the same people goes there too.` : 'Nothing was kept.' });
+      const r = await api.keepProjects(
+        scan.id,
+        sent,
+        Object.entries(moves).map(([item, to]) => ({ item, to })),
+      );
+      const threads = [...r.created, ...r.added].reduce((n, c) => n + c.threads, 0);
+      const what = [
+        r.created.length ? `Created ${r.created.length === 1 ? r.created[0]!.name : `${r.created.length} projects`}` : '',
+        r.added.length ? `added to ${r.added.length === 1 ? r.added[0]!.name : `${r.added.length} of your projects`}` : '',
+      ]
+        .filter(Boolean)
+        .join(' and ');
+      dispatch({
+        type: 'toast',
+        text: what ? `${what[0]!.toUpperCase()}${what.slice(1)} and put ${threads} thread${threads === 1 ? '' : 's'} in ${r.created.length + r.added.length === 1 ? 'it' : 'them'}. New mail from the same people goes there too.` : 'Nothing was kept.',
+      });
       onClose();
     } catch (e) {
       setError((e as Error).message);
@@ -86,7 +107,31 @@ export default function DetectProjects({ onClose }: { onClose: () => void }) {
   };
 
   const kept = scan?.status === 'ready' ? scan.proposals.filter((p) => choices[p.id]?.keep && !choices[p.id]?.into) : [];
+  const adding = scan?.status === 'ready' ? new Set(scan.proposals.map((p) => choices[p.id]?.into).filter((x): x is string => !!x?.startsWith('project:'))).size : 0;
   const ready = scan?.status === 'ready';
+  /** Every file and meeting the scan found, with the group it was found in. */
+  const items = ready
+    ? scan.proposals.flatMap((p) => [
+        ...p.files.map((f) => ({ id: f.itemId, name: f.name, kind: 'file' as const, owner: p.id })),
+        ...p.meetings.map((m) => ({ id: m.itemId, name: m.title, kind: 'meeting' as const, owner: p.id })),
+      ])
+    : [];
+  // The map draws each group with the files and meetings it has after the person's moves.
+  const shown = ready
+    ? scan.proposals.map((p) => {
+        const here = items.filter((i) => (i.id in moves ? moves[i.id] === p.id : i.owner === p.id));
+        const all = [...scan.proposals.flatMap((x) => x.files)];
+        const meets = [...scan.proposals.flatMap((x) => x.meetings)];
+        return { ...p, files: here.filter((i) => i.kind === 'file').map((i) => all.find((f) => f.itemId === i.id)!), meetings: here.filter((i) => i.kind === 'meeting').map((i) => meets.find((m) => m.itemId === i.id)!) };
+      })
+    : [];
+  const keepLabel =
+    [
+      kept.length ? `Create ${kept.length === 1 ? '1 project' : `${kept.length} projects`}` : '',
+      adding ? `${kept.length ? 'add to' : 'Add to'} ${adding === 1 ? '1 of yours' : `${adding} of yours`}` : '',
+    ]
+      .filter(Boolean)
+      .join(' and ') || 'Keep none';
 
   return (
     <Modal
@@ -94,7 +139,11 @@ export default function DetectProjects({ onClose }: { onClose: () => void }) {
       onClose={onClose}
       width={ready ? 1180 : 560}
       title={ready ? `Timmy found ${scan.proposals.length === 1 ? '1 project' : `${scan.proposals.length} projects`}` : 'Detect projects'}
-      description={ready ? 'Keep, rename or merge what fits, and drop the rest. Nothing changes in your mailbox or Drive.' : undefined}
+      description={
+        ready
+          ? `Keep, rename or merge what fits, and drop the rest. What is the same work as one of your projects is added to it.${scan.looked.known ? ` ${scan.looked.known === 1 ? '1 group is' : `${scan.looked.known} groups are`} already all in your projects, so not shown.` : ''} Nothing changes in your mailbox or Drive.`
+          : undefined
+      }
       footer={
         ready ? (
           <>
@@ -106,7 +155,7 @@ export default function DetectProjects({ onClose }: { onClose: () => void }) {
             </button>
             <button className="btn btn-sm btn-primary" disabled={busy || !scan.proposals.length} onClick={() => void keep()}>
               <FolderKanban size={14} />
-              {kept.length ? `Create ${kept.length === 1 ? '1 project' : `${kept.length} projects`}` : 'Keep none'}
+              {keepLabel}
             </button>
           </>
         ) : undefined
@@ -132,14 +181,68 @@ export default function DetectProjects({ onClose }: { onClose: () => void }) {
       ) : ready ? (
         scan.proposals.length ? (
           <div className="dp-review">
-            <ul className="dp-list" aria-label="Projects found">
-              {scan.proposals.map((p) => (
-                <Found key={p.id} p={p} all={scan.proposals} choices={choices} choice={choices[p.id]} focused={focus === p.id} onFocus={() => setFocus(p.id)} onChange={(c) => setChoices((x) => ({ ...x, [p.id]: { ...x[p.id]!, ...c } }))} />
-              ))}
-            </ul>
+            <div className="dp-col">
+              <ul className="dp-list" aria-label="Projects found">
+                {scan.proposals.map((p) => (
+                  <Found
+                    key={p.id}
+                    p={p}
+                    all={scan.proposals}
+                    projects={projects}
+                    choices={choices}
+                    choice={choices[p.id]}
+                    focused={focus === p.id}
+                    onFocus={() => setFocus(p.id)}
+                    onChange={(c) => setChoices((x) => ({ ...x, [p.id]: { ...x[p.id]!, ...c } }))}
+                    here={items.filter((i) => (i.id in moves ? moves[i.id] === p.id : i.owner === p.id))}
+                    onMove={(item, owner, to) =>
+                      setMoves((m) => {
+                        const next = { ...m };
+                        if (to === owner) delete next[item];
+                        else next[item] = to;
+                        return next;
+                      })
+                    }
+                  />
+                ))}
+              </ul>
+              {Object.keys(moves).length > 0 && (
+                <div className="dp-moved" aria-label="Files and meetings you moved">
+                  <strong>You moved</strong>
+                  <ul>
+                    {Object.entries(moves).map(([item, to]) => {
+                      const i = items.find((x) => x.id === item);
+                      const where =
+                        to === null
+                          ? 'in no project'
+                          : to.startsWith('project:')
+                            ? projects.find((x) => `project:${x.id}` === to)?.name
+                            : choices[to]?.name || scan.proposals.find((x) => x.id === to)?.name;
+                      return (
+                        <li key={item}>
+                          {i?.name} → {where}
+                          <button
+                            className="link-btn"
+                            onClick={() =>
+                              setMoves((m) => {
+                                const next = { ...m };
+                                delete next[item];
+                                return next;
+                              })
+                            }
+                          >
+                            Put back
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+            </div>
             <div className="dp-map" aria-label="Map of who and what belongs together">
               <ReactFlowProvider>
-                <ProjectMap proposals={scan.proposals} choices={choices} focus={focus} onFocus={setFocus} />
+                <ProjectMap proposals={shown} choices={choices} focus={focus} onFocus={setFocus} />
               </ReactFlowProvider>
               <MapLegend />
             </div>
@@ -171,46 +274,136 @@ export default function DetectProjects({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** One project found: keep it, rename it, merge it into another, or drop it. */
-function Found({ p, all, choices, choice, focused, onFocus, onChange }: { p: DetectedProject; all: DetectedProject[]; choices: Record<string, Choice>; choice?: Choice; focused: boolean; onFocus: () => void; onChange: (c: Partial<Choice>) => void }) {
+/** One project found: keep it, rename it, merge it into another or into one of yours, or drop it; and move its files and meetings. */
+function Found({
+  p,
+  all,
+  projects,
+  choices,
+  choice,
+  focused,
+  onFocus,
+  onChange,
+  here,
+  onMove,
+}: {
+  p: DetectedProject;
+  all: DetectedProject[];
+  projects: { id: string; name: string }[];
+  choices: Record<string, Choice>;
+  choice?: Choice;
+  focused: boolean;
+  onFocus: () => void;
+  onChange: (c: Partial<Choice>) => void;
+  here: { id: string; name: string; kind: 'file' | 'meeting'; owner: string }[];
+  onMove: (item: string, owner: string, to: string | null) => void;
+}) {
   if (!choice) return null;
-  // Only into one that is kept, under the name it has now.
+  // Only into one that is kept, under the name it has now, or into one of the workspace's projects.
   const others = all.filter((o) => o.id !== p.id && choices[o.id]?.keep && !choices[o.id]?.into);
+  const intoMine = choice.into.startsWith('project:') ? projects.find((x) => `project:${x.id}` === choice.into) : undefined;
+  const threads = p.existing ? p.fresh : p.threads.length;
   return (
     <li className="dp-item" data-focused={focused ? 'true' : undefined} data-dropped={!choice.keep && !choice.into ? 'true' : undefined} onMouseEnter={onFocus} onFocus={onFocus}>
       <div className="dp-item-top">
-        <input type="checkbox" checked={choice.keep && !choice.into} aria-label={`Keep ${choice.name}`} onChange={(e) => onChange({ keep: e.target.checked, into: '' })} />
-        <input className="input dp-name" value={choice.name} aria-label="Project name" maxLength={60} disabled={!choice.keep || !!choice.into} onChange={(e) => onChange({ name: e.target.value })} />
+        <input
+          type="checkbox"
+          checked={choice.keep && (!choice.into || choice.into.startsWith('project:'))}
+          aria-label={`Keep ${choice.name}`}
+          onChange={(e) => onChange({ keep: e.target.checked, into: e.target.checked && p.existing ? `project:${p.existing.id}` : '' })}
+        />
+        <input
+          className="input dp-name"
+          value={intoMine ? intoMine.name : choice.name}
+          aria-label="Project name"
+          maxLength={60}
+          disabled={!choice.keep || !!choice.into}
+          onChange={(e) => onChange({ name: e.target.value })}
+        />
         <span className="dp-kind">{KIND_LABEL[p.kind]}</span>
       </div>
+      {p.existing && <p className="dp-existing">The same work as your project {p.existing.name}: keeping it adds what is new there.</p>}
       {p.summary && <p className="dp-summary">{p.summary}</p>}
       <p className="dp-counts">
         <span>
-          <Mail size={12} aria-hidden /> {p.threads.length} thread{p.threads.length === 1 ? '' : 's'}
+          <Mail size={12} aria-hidden /> {threads} {p.existing ? 'new ' : ''}
+          thread{threads === 1 ? '' : 's'}
         </span>
         <span>
-          <Users size={12} aria-hidden /> {p.people.slice(0, 3).map((x) => x.name).join(', ')}
+          <Users size={12} aria-hidden />{' '}
+          {p.people
+            .slice(0, 3)
+            .map((x) => x.name)
+            .join(', ')}
           {p.people.length > 3 ? ` +${p.people.length - 3}` : ''}
         </span>
-        {p.files.length > 0 && (
+        {here.length > 0 && (
           <span>
-            <FileText size={12} aria-hidden /> {p.files.length} file{p.files.length === 1 ? '' : 's'}
+            <FileText size={12} aria-hidden /> {here.length} file
+            {here.length === 1 ? '' : 's'} and meeting
+            {here.length === 1 ? '' : 's'}
           </span>
         )}
       </p>
       <p className="dp-subjects">{p.subjects.slice(0, 3).join(' · ')}</p>
-      {others.length > 0 && (
+      {(others.length > 0 || projects.length > 0) && (
         <label className="dp-merge">
-          <span>Merge into</span>
-          <select className="input" value={choice.into} onChange={(e) => onChange({ into: e.target.value, keep: e.target.value ? true : choice.keep })}>
-            <option value="">—</option>
-            {others.map((o) => (
-              <option key={o.id} value={o.id}>
-                {choices[o.id]?.name.trim() || o.name}
-              </option>
-            ))}
+          <span>{choice.into.startsWith('project:') ? 'Add to' : 'Merge into'}</span>
+          <select className="input" aria-label={`Merge ${choice.name} into`} value={choice.into} onChange={(e) => onChange({ into: e.target.value, keep: e.target.value ? true : choice.keep })}>
+            <option value="">— (a new project)</option>
+            {projects.length > 0 && (
+              <optgroup label="Your projects">
+                {projects.map((o) => (
+                  <option key={o.id} value={`project:${o.id}`}>
+                    {o.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {others.length > 0 && (
+              <optgroup label="Found now">
+                {others.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {choices[o.id]?.name.trim() || o.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
         </label>
+      )}
+      {here.length > 0 && (
+        <details className="dp-items">
+          <summary>Files and meetings ({here.length})</summary>
+          <ul>
+            {here.map((i) => (
+              <li key={i.id}>
+                {i.kind === 'file' ? <FileText size={12} aria-hidden /> : <Mail size={12} aria-hidden />}
+                <span className="dp-item-name">{i.name}</span>
+                <select className="input" aria-label={`Move ${i.name}`} value={p.id} onChange={(e) => onMove(i.id, i.owner, e.target.value === '__out' ? null : e.target.value)}>
+                  <option value={p.id}>Here</option>
+                  {all
+                    .filter((o) => o.id !== p.id)
+                    .map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {choices[o.id]?.name.trim() || o.name}
+                      </option>
+                    ))}
+                  {projects.length > 0 && (
+                    <optgroup label="Your projects">
+                      {projects.map((o) => (
+                        <option key={o.id} value={`project:${o.id}`}>
+                          {o.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  <option value="__out">In no project</option>
+                </select>
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
     </li>
   );

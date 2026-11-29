@@ -43,6 +43,44 @@ The brief is `docs/fable-build-prompt.md`; the plan is `docs/backend-prd.md`.
 | Frontend live mode (`VITE_TIMMY_LIVE=1`) | Built: sign-in, onboarding, state from the API, Connect buttons, model picker, monthly limit, approvals for writes Timmy proposes. The demo is unchanged and still the default build. |
 | Railway | `app` (API + live app), `pgvector` and the bucket `timmy-files` exist in `production` and `staging`. Both `app` services have the OpenRouter and Composio keys. |
 
+## What belongs to what: detection that merges into your projects, and changing it on the map (Nov 29, 2026)
+
+**Asked:** "we need better ways to detect and merge into existing projects as well as change the nodes as to what belongs to what."
+
+**Detect projects now knows the projects you have** (`matchExisting` in `server/src/projects/detect.ts`)
+- A group that is the same work as an existing project is offered as an addition: "The same work as your project Acme website: keeping it adds what is new there."
+  - Plain signs decide: the project already claims the group's company or person; most of the group's threads are already in it; its client is the group's company; or it has the same name.
+  - The group shows only what is new: its threads in no project yet, and files and meetings the project doesn't have.
+- A group already all in a project isn't offered again. The dialog says how many were left out.
+- Any group can be added to any of your projects ("Add to" lists **Your projects** and **Found now**), not only merged into another group found in the same scan.
+- **Files and meetings can be moved before keeping**: to another group, into one of your projects, or into no project. The dialog lists what you moved, with Put back, and its map follows the moves.
+- The button says what will happen ("Create 2 projects and add to 1 of yours"). Only new groups are named by the model; additions keep the project's name.
+
+**Merge one project into another** (`src/state/projects-merge.ts`, `POST /api/v1/projects/:id/merge`)
+- From a project's ⋯ menu (Merge into another project…) or its node on the map.
+- Everything moves: threads, to-dos, pages and files (and folders inside its folder), prompts, invoices, bids, the mail rules that file into it, its linked files and meetings, and whose mail goes there.
+- The first project is archived with its folder and records where it went (`mergedInto`). In the sample demo, Undo puts it all back.
+
+**Change what belongs to what on People › Map**
+- The map's panel has a "What it belongs to" section for:
+  - **a file or meeting**: its project, or none;
+  - **a person**: their company (one on the map, another by its web address, or none);
+  - **a person or company**: the projects their new mail goes to. Adding one files their mail that is in no project yet; ✕ takes them out, and what was already filed stays.
+  - **a project**: merge it into another.
+- **What you say wins from then on** (`placement` table, `server/src/projects/belong.ts`, `parties.ts`):
+  - a file you placed is left alone by Timmy's own file linking;
+  - a person you put at a company counts as that company's in the next scan, for new mail and on the map;
+  - a project that claims the person themselves wins over one that claims their company.
+- Only roles that may work can change it. Nothing is written to a mailbox, calendar or Drive.
+
+**Found while testing:** a person put at a company and also put in another project personally had two projects claiming their mail, so nothing was filed. The person's own claim now wins; `belong.test` covers it.
+
+**Tested:**
+- `belong.test` (7, new).
+- `live-belong` (13, new).
+- `e2e-merge` (8, new demo suite).
+- These still pass: `project-detect.test`, `auto-organize.test`, `people-map.test`, `todos.test`, `live-projects` (14) and `live-map` (13).
+
 ## Pay online: a payment link on invoices, through Stripe (Nov 28, 2026)
 
 **Asked:** "build the payment link on invoices." It is built against a stand-in Stripe and is **off until Stripe's keys are on Railway** (see "Needs your attention"). Like Treg, this goes straight to Stripe rather than through Composio (decision 21): the money has to reach each business's own account, and Stripe's signed events have to reach Timmy. Full write-up: `docs/invoices-plan.md`.

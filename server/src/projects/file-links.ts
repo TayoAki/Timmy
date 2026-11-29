@@ -80,6 +80,8 @@ export async function linkFilesToProjects(workspaceId: string, itemIds?: string[
        from item i join connection c on c.id = i.connection_id left join item_body b on b.item_id = i.id
        where i.workspace_id = $1 and i.kind = 'file' and c.status = 'active'
          and not exists (select 1 from project_link l where l.workspace_id = i.workspace_id and l.item_id = i.id)
+         -- A file the person put in a project, or in none, stays where they put it (projects/belong.ts).
+         and not exists (select 1 from placement p where p.workspace_id = i.workspace_id and p.kind = 'project' and p.subject = 'item:' || i.id)
          ${itemIds ? 'and i.id = any($2::text[])' : ''}
        order by i.occurred_at desc limit 2000`,
       itemIds ? [workspaceId, itemIds] : [workspaceId],

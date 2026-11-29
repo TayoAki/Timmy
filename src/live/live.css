@@ -1427,3 +1427,112 @@ button.cf-name:hover {
   gap: 10px;
   font-size: 13.5px;
 }
+
+/* Detect projects: the same work as one of yours, the files and meetings in each group, and what was moved. */
+.dp-existing {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.dp-items summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.dp-items ul,
+.dp-moved ul {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+.dp-items li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 150px);
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.dp-item-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dp-items select {
+  height: 26px;
+  font-size: 12px;
+}
+.dp-col {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 10px;
+  min-height: 0;
+}
+.dp-moved {
+  padding: 8px 10px;
+  border: 1px dashed var(--line);
+  border-radius: var(--r);
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+.dp-moved li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* People › Map: what the selected thing belongs to, and changing it. */
+.pm-belongs {
+  display: grid;
+  gap: 6px;
+}
+.pm-belongs .input {
+  height: 30px;
+  font-size: 13px;
+  width: 100%;
+}
+.pm-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.pm-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.pm-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  font-size: 12.5px;
+}
+.pm-chip button {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 999px;
+  color: var(--text-3);
+}
+.pm-chip button:hover {
+  color: var(--danger);
+}
+.pm-other {
+  display: flex;
+  gap: 6px;
+}
+.pm-merge {
+  display: grid;
+  gap: 6px;
+}

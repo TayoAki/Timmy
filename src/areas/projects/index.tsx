@@ -1,5 +1,6 @@
 import {
   Archive,
+  Merge,
   ArchiveRestore,
   ArrowUpRight,
   BookOpen,
@@ -66,7 +67,7 @@ import { fmtDate, fmtListDate, fmtStamp, money, plural } from '../../lib/format'
 import { byNewest, useStore, ws, type Route } from '../../state/store';
 import { folderLabel, patch, pathOf, personName, uid, type WsOp } from '../../state/ws';
 import { ThreadRow } from '../../views/MailboxView';
-import { DecisionDialog, NewProjectDialog, PromptDialog, RemoveButton, SourcePickerDialog } from './dialogs';
+import { DecisionDialog, MergeProjectDialog, NewProjectDialog, PromptDialog, RemoveButton, SourcePickerDialog } from './dialogs';
 import {
   ARCHIVE_FOLDER,
   WORK_FOLDER,
@@ -355,7 +356,7 @@ export function ProjectView() {
   const r = state.route.view === 'project' ? state.route : null;
   const p = r ? state.ws.projects[r.id] : undefined;
   const { archive, restore } = useArchive();
-  const [dialog, setDialog] = useState<'task' | 'note' | 'decision' | 'source' | 'prompt' | null>(null);
+  const [dialog, setDialog] = useState<'task' | 'note' | 'decision' | 'source' | 'prompt' | 'merge' | null>(null);
   const [editing, setEditing] = useState<Task | null>(null);
   const close = () => setDialog(null);
 
@@ -477,6 +478,7 @@ export function ProjectView() {
             { label: 'Draft a project update', icon: Sparkles, onSelect: draftUpdate },
             { label: 'New invoice for this project', icon: Receipt, onSelect: () => dispatch({ type: 'newInvoice', kind: 'invoice', id: uid('inv'), project: p.id }) },
             { label: 'Open in Tasks board', icon: Kanban, onSelect: () => dispatch({ type: 'navigate', route: { view: 'tasks', tab: 'board', project: p.id } }) },
+            ...(archived ? [] : [{ label: 'Merge into another project…', icon: Merge, onSelect: () => setDialog('merge') }]),
             archived
               ? { label: 'Restore project', icon: ArchiveRestore, onSelect: () => restore(p) }
               : { label: 'Archive project', icon: Archive, onSelect: () => archive(p) },
@@ -496,6 +498,7 @@ export function ProjectView() {
       <TaskDialog open={!!editing} onClose={() => setEditing(null)} initial={editing ?? undefined} />
       <NewDocDialog open={dialog === 'note'} onClose={close} initial={{ project: p.id, folder: p.folder }} />
       <DecisionDialog open={dialog === 'decision'} onClose={close} project={p} />
+      <MergeProjectDialog open={dialog === 'merge'} onClose={close} project={p} />
       <SourcePickerDialog open={dialog === 'source'} onClose={close} project={p} />
       <PromptDialog open={dialog === 'prompt'} onClose={close} project={p} />
     </Frame>

@@ -23,6 +23,7 @@ import { companyDomain, isAutomatedSender, nameFromDomain } from '../ontology/on
 import { BudgetError, complete, modelReady } from '../providers/model';
 import { readState } from '../state/mutate';
 import { suggest } from '../sync/sorting';
+import { companyOverrides, placedItems } from './parties';
 
 export type ProjectKind = 'client' | 'deal' | 'hiring' | 'vendor' | 'internal' | 'personal' | 'other';
 const KINDS = new Set<ProjectKind>(['client', 'deal', 'hiring', 'vendor', 'internal', 'personal', 'other']);
@@ -42,6 +43,13 @@ export interface Proposal {
   meetings: { itemId: string; title: string; at: string }[];
   /** The latest activity in it. */
   last: string;
+  /**
+   * A project the workspace already has that this is the same work as: the same company or person, most of its
+   * threads already there, or the same client. Keeping it adds what is new to that project instead of making another.
+   */
+  existing?: { id: string; name: string };
+  /** Its threads that are in no project yet: what keeping it would file. */
+  fresh: number;
 }
 
 export interface Looked {
@@ -49,6 +57,8 @@ export interface Looked {
   junk: number;
   meetings: number;
   files: number;
+  /** Groups that are already all in one of the workspace's projects, so aren't shown again. */
+  known: number;
 }
 
 /** At most this many groups are proposed, the most active first. */
@@ -83,7 +93,7 @@ interface Row {
 export async function detectProjects(workspaceId: string): Promise<{ proposals: Proposal[]; looked: Looked }> {
   const { state, workspace } = await readState(workspaceId);
   const since = new Date(Date.now() - 90 * DAY);
-  const { messages, events, files, mine, orgNames, personNames } = await withWorkspace({ workspaceId }, async (tx) => ({
+  const { messages, events, files, mine, orgNames, personNames, overrides, placed, projectKeys, projectLinks } = await withWorkspace({ workspaceId }, async (tx) => ({
     messages: (
       await tx.query(
         `select i.connection_id, i.thread_key, i.sender, i.recipients, i.subject, i.labels, i.direction, i.occurred_at, left(b.text, 2000) as text
@@ -112,6 +122,11 @@ export async function detectProjects(workspaceId: string): Promise<{ proposals: 
     ),
     orgNames: new Map((await tx.query(`select key, name from entity where workspace_id = $1 and type = 'organization'`, [workspaceId])).rows.map((r) => [r.key as string, r.name as string])),
     personNames: new Map((await tx.query(`select key, name from entity where workspace_id = $1 and type = 'person' and name <> ''`, [workspaceId])).rows.map((r) => [r.key as string, r.name as string])),
+    // What the person said belongs where (projects/belong.ts), and what the workspace's projects already hold.
+    overrides: await companyOverrides(tx, workspaceId),
+    placed: await placedItems(tx, workspaceId),
+    projectKeys: (await tx.query(`select project_id, key from project_key where workspace_id = $1`, [workspaceId])).rows as { project_id: string; key: string }[],
+    projectLinks: (await tx.query(`select project_id, item_id from project_link where workspace_id = $1`, [workspaceId])).rows as { project_id: string; item_id: string }[],
   }));
   const myDomains = new Set([...mine].map((a) => companyDomain(a)).filter((d): d is string => !!d));
 
@@ -124,10 +139,15 @@ export async function detectProjects(workspaceId: string): Promise<{ proposals: 
     (rowsOf.get(k) ?? rowsOf.set(k, []).get(k)!).push(r);
   }
 
-  const looked: Looked = { threads: 0, junk: 0, meetings: events.length, files: files.length };
+  const looked: Looked = { threads: 0, junk: 0, meetings: events.length, files: files.length, known: 0 };
   /** Who a thread is with, by key, weighted: the people who wrote count twice. */
   const keyOf = (email: string): string | null => {
     if (mine.has(email) || isAutomatedSender(email)) return null;
+    // Someone the person put at a company counts as that company's, or as themselves when put at none.
+    if (overrides.has(email)) {
+      const at = overrides.get(email);
+      return !at ? `person:${email}` : myDomains.has(at.slice(4)) ? 'colleague' : at;
+    }
     const domain = companyDomain(email);
     if (domain && myDomains.has(domain)) return 'colleague';
     return domain ? `org:${domain}` : `person:${email}`;
@@ -220,11 +240,13 @@ export async function detectProjects(workspaceId: string): Promise<{ proposals: 
         files: [],
         meetings: [],
         last: new Date(sorted[0]!.last).toISOString(),
+        fresh: sorted.filter((s) => !s.thread.project).length,
       };
     });
 
-  // Meetings go with the group whose people they invite most.
+  // Meetings go with the group whose people they invite most. One the person put somewhere stays there.
   for (const e of events) {
+    if (placed.has(e.id)) continue;
     const guests = (e.recipients?.to ?? []).map((a) => String(a).toLowerCase());
     let best: Proposal | null = null;
     let bestScore = 0;
@@ -240,6 +262,7 @@ export async function detectProjects(workspaceId: string): Promise<{ proposals: 
   // name, or, failing that, whose company and words they talk about.
   const wordIn = (text: string, word: string) => new RegExp(`\\b${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(text);
   for (const f of files) {
+    if (placed.has(f.id)) continue;
     const name = (f.subject ?? '').toLowerCase();
     const said = f.text ?? '';
     const ownerDomain = companyDomain(String(f.sender ?? '').toLowerCase());
@@ -262,8 +285,72 @@ export async function detectProjects(workspaceId: string): Promise<{ proposals: 
     if (best && best.files.length < 30) best.files.push({ itemId: f.id, name: f.subject, ...(f.link ? { link: f.link } : {}) });
   }
 
-  candidates = await nameProposals(workspaceId, candidates);
-  return { proposals: candidates, looked };
+  // The same work as a project the workspace already has: what is new is offered for that project, and a group that
+  // is already all there isn't offered again.
+  const matched = matchExisting(
+    candidates,
+    Object.values(state.ws.projects).filter((p) => p.status === 'active'),
+    state.threads,
+    projectKeys,
+    projectLinks,
+  );
+  looked.known = matched.known;
+  const fresh = await nameProposals(
+    workspaceId,
+    matched.proposals.filter((p) => !p.existing),
+  );
+  return { proposals: [...matched.proposals.filter((p) => p.existing), ...fresh], looked };
+}
+
+/**
+ * Which existing project each group is the same work as, by plain signs: the project already claims the group's
+ * company or person (3), most of the group's threads are already in it (2 and up), its client is the group's company
+ * (2), or it has the group's name (1). A score of 2 or more is a match. A matched group keeps only what the project
+ * doesn't have yet; one with nothing new is left out.
+ */
+export function matchExisting(
+  candidates: Proposal[],
+  projects: { id: string; name: string; client?: string }[],
+  threads: { id: string; project?: string }[],
+  keys: { project_id: string; key: string }[],
+  links: { project_id: string; item_id: string }[],
+): { proposals: Proposal[]; known: number } {
+  const projectOf = new Map(threads.filter((t) => t.project).map((t) => [t.id, t.project!]));
+  const keysOf = new Map<string, Set<string>>();
+  for (const k of keys) (keysOf.get(k.project_id) ?? keysOf.set(k.project_id, new Set()).get(k.project_id)!).add(k.key);
+  const linksOf = new Map<string, Set<string>>();
+  for (const l of links) (linksOf.get(l.project_id) ?? linksOf.set(l.project_id, new Set()).get(l.project_id)!).add(l.item_id);
+  const same = (a?: string, b?: string) => !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
+  let known = 0;
+  const out: Proposal[] = [];
+  for (const c of candidates) {
+    let best: { id: string; name: string } | null = null;
+    let bestScore = 0;
+    for (const p of projects) {
+      let score = 0;
+      if (c.keys.some((k) => keysOf.get(p.id)?.has(k))) score += 3;
+      const inIt = c.threads.filter((t) => projectOf.get(t) === p.id).length;
+      if (inIt && inIt / c.threads.length >= 0.5) score += 2 + inIt / c.threads.length;
+      else if (inIt >= 2) score += 1;
+      if (c.organization && same(p.client, c.organization.name)) score += 2;
+      if (same(p.name, c.name)) score += 1;
+      if (score > bestScore) [best, bestScore] = [{ id: p.id, name: p.name }, score];
+    }
+    if (!best || bestScore < 2) {
+      out.push(c);
+      continue;
+    }
+    const has = linksOf.get(best.id) ?? new Set();
+    const files = c.files.filter((f) => !has.has(f.itemId));
+    const meetings = c.meetings.filter((m) => !has.has(m.itemId));
+    const newKeys = c.keys.filter((k) => !keysOf.get(best!.id)?.has(k));
+    if (!c.fresh && !files.length && !meetings.length && !newKeys.length) {
+      known++;
+      continue;
+    }
+    out.push({ ...c, name: best.name, existing: best, files, meetings });
+  }
+  return { proposals: out, known };
 }
 
 /* ───────────── Naming, by the model ───────────── */

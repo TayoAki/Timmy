@@ -9,6 +9,8 @@
  */
 import type { State } from '../../../src/state/store';
 import { withWorkspace } from '../db/pool';
+import { companyOverrides } from '../projects/parties';
+import { nameFromDomain } from './ontology';
 
 export type MapNodeType = 'person' | 'company' | 'project' | 'file' | 'meeting' | 'promise';
 
@@ -24,6 +26,10 @@ export interface MapNode {
   ref?: string;
   /** People: the company they are at, by node id. */
   company?: string;
+  /** People: whether the person said which company they are at (or that they are at none), rather than their address. */
+  placed?: boolean;
+  /** People and companies: the projects whose new mail they are filed into, by project id. */
+  claims?: string[];
   /** Promises: whether it is owed to the person ("them") or by them ("me"), and when. */
   who?: 'them' | 'me';
   due?: string;
@@ -102,10 +108,36 @@ export async function workspaceMap(workspaceId: string, state: State): Promise<W
         [workspaceId, people.map((p) => p.id)],
       )
     ).rows as { from_id: string; key: string; name: string; mentions: number }[];
+    // Someone the person put at a company (or at none) is drawn there, not where their address says (projects/belong.ts).
+    const overrides = await companyOverrides(tx, workspaceId);
+    const keyOfEntity = new Map(people.map((p) => [p.id, p.key]));
     for (const w of works) {
+      if (overrides.has(keyOfEntity.get(w.from_id) ?? '')) continue;
       const id = `company:${w.key}`;
       const person = personId.get(w.from_id)!;
       if (!nodes.has(id)) nodes.set(id, { id, type: 'company', label: w.name || w.key, sub: w.key, weight: 0, ref: w.key });
+      nodes.get(id)!.weight += nodes.get(person)!.weight;
+      nodes.get(person)!.company = id;
+      edge(person, id, 'works_at');
+    }
+
+    const overridden = people.filter((p) => overrides.has(p.key));
+    const orgNames = new Map(
+      (
+        await tx.query(`select key, name from entity where workspace_id = $1 and type = 'organization' and key = any($2::text[])`, [
+          workspaceId,
+          overridden.map((p) => overrides.get(p.key)?.slice(4)).filter(Boolean),
+        ])
+      ).rows.map((r) => [r.key as string, r.name as string]),
+    );
+    for (const p of overridden) {
+      const person = personId.get(p.id)!;
+      nodes.get(person)!.placed = true;
+      const at = overrides.get(p.key);
+      if (!at) continue;
+      const domain = at.slice(4);
+      const id = `company:${domain}`;
+      if (!nodes.has(id)) nodes.set(id, { id, type: 'company', label: orgNames.get(domain) || nameFromDomain(domain), sub: domain, weight: 0, ref: domain });
       nodes.get(id)!.weight += nodes.get(person)!.weight;
       nodes.get(person)!.company = id;
       edge(person, id, 'works_at');
@@ -129,6 +161,14 @@ export async function workspaceMap(workspaceId: string, state: State): Promise<W
         const company = nodes.get(person)?.company;
         if (!company || !edges.has([id, company].sort().join('|') + 'in_project')) edge(id, person, 'in_project');
       }
+    }
+
+    // Whose new mail goes to which projects: shown on each person and company, so the person can change it.
+    const live = new Set(projects.map((p) => p.id));
+    for (const k of keys) {
+      if (!live.has(k.project_id)) continue;
+      const n = nodes.get(k.key.startsWith('org:') ? `company:${k.key.slice(4)}` : k.key.startsWith('person:') ? `person:${k.key.slice(7)}` : '');
+      if (n) n.claims = [...new Set([...(n.claims ?? []), k.project_id])];
     }
 
     // Files and meetings linked to the projects.

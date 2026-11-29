@@ -12,6 +12,7 @@ import { fmtDate, fmtDay, fmtTime, money } from '../lib/format';
 import type { ApprovalKind, ApprovalRecord } from './approvals';
 import { draftFor } from './drafting';
 import { outbound, type OutOp } from './outbound';
+import { mergedText, mergeProjects } from './projects-merge';
 import { connect, connectSeed, gate, type Connect, type ConnHelpers, type ConnOp } from './connect';
 import { chat, type ChatOp } from './chat';
 import { outboundSeed } from '../data/outbound-mock';
@@ -243,6 +244,11 @@ export type Action =
   | { type: 'invoicePayment'; id: string; event: 'paid' | 'clearing' | 'failed'; at: Date | string; amount: number; currency: string; ref: string }
   /** The sample demo's stand-in for a payment link (on a real workspace the server makes it on Stripe). */
   | { type: 'samplePayLink'; id: string }
+  /**
+   * One project merged into another (src/state/projects-merge.ts). On a real workspace the server does it
+   * (server/src/projects/belong.ts), with the files, meetings and people it keeps for each project.
+   */
+  | { type: 'mergeProject'; from: string; into: string }
   | { type: 'reply'; id: string; body: string; track?: { on: string; item: string; due?: string } | null; files?: MailFile[] }
   | { type: 'simulateReply'; id: string }
   /** Timmy drafts a nudge or reply; with `note`, the reply says what you asked it to. */
@@ -1212,6 +1218,18 @@ export function reducer(s: State, a: Action): State {
         threads: waiting ? patch(s.threads, waiting.id, (x) => ({ ...moveThread(x, 'archived'), history: [...(x.history ?? []), { at: NOW, text: `Paid online: ${inv.number}. Nothing more to wait for, so it is archived` }] })) : s.threads,
         activity: logged(s, said, 'file'),
         toasts: withToast(s, waiting ? `${said}. Its email left Waiting.` : said, undefined, tone),
+      };
+    }
+
+    case 'mergeProject': {
+      const m = mergeProjects(s, a.from, a.into);
+      if (!m) return s;
+      const said = `Merged ${m.from.name} into ${m.into.name}: ${mergedText(m.counts)} moved, and ${m.from.name} is archived`;
+      return {
+        ...m.state,
+        route: s.route.view === 'project' && s.route.id === m.from.id ? { view: 'project', id: m.into.id, tab: 'overview' } : s.route,
+        activity: logged(s, said, 'file'),
+        toasts: withToast(s, said, snap(s)),
       };
     }
 

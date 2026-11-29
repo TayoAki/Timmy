@@ -98,8 +98,14 @@ export const api = {
   /** Detecting projects: start a scan, read the latest, keep what was found, and a project's linked files and meetings. */
   detectProjects: () => call<ProjectScan>('POST', '/api/v1/projects/detect', {}),
   projectScan: () => call<{ scan: ProjectScan | null }>('GET', '/api/v1/projects/detect'),
-  keepProjects: (scanId: string, choices: { id: string; keep: boolean; name?: string; into?: string }[]) =>
-    call<{ created: { id: string; name: string; threads: number; files: number; meetings: number }[] }>('POST', `/api/v1/projects/detect/${encodeURIComponent(scanId)}/apply`, { choices }),
+  keepProjects: (scanId: string, choices: { id: string; keep: boolean; name?: string; into?: string }[], moves: { item: string; to: string | null }[] = []) =>
+    call<{ created: KeptProject[]; added: KeptProject[] }>('POST', `/api/v1/projects/detect/${encodeURIComponent(scanId)}/apply`, { choices, moves }),
+  /** One project merged into another (server/src/projects/belong.ts). */
+  mergeProject: (from: string, into: string) => call<{ moved: string }>('POST', `/api/v1/projects/${encodeURIComponent(from)}/merge`, { into }),
+  /** What belongs to what, as the person says (People › Map). */
+  mapPlaceItem: (item: string, project: string | null) => call<{ project: string | null }>('POST', '/api/v1/map/place-item', { item, project }),
+  mapPlacePerson: (email: string, company: string | null) => call<{ company: string | null }>('POST', '/api/v1/map/place-person', { email, company }),
+  mapBelongs: (subject: string, project: string, on: boolean) => call<{ filed: number }>('POST', '/api/v1/map/belongs', { subject, project, on }),
   projectLinks: (projectId: string) =>
     call<{ files: { id: string; name: string; kind: string; changed: string; link?: string }[]; meetings: { id: string; title: string; at: string }[] }>('GET', `/api/v1/projects/${encodeURIComponent(projectId)}/links`),
   /** People › Map: who and what the workspace knows of, and how they connect (server/src/ontology/map.ts). */
@@ -247,6 +253,18 @@ export interface DetectedProject {
   files: { itemId: string; name: string; link?: string }[];
   meetings: { itemId: string; title: string; at: string }[];
   last: string;
+  /** A project the workspace already has that this is the same work as: keeping it adds what is new there. */
+  existing?: { id: string; name: string };
+  /** Its threads in no project yet. */
+  fresh: number;
+}
+
+export interface KeptProject {
+  id: string;
+  name: string;
+  threads: number;
+  files: number;
+  meetings: number;
 }
 
 export interface ProjectScan {
@@ -256,7 +274,7 @@ export interface ProjectScan {
   finishedAt?: string;
   error?: string;
   proposals: DetectedProject[];
-  looked: { threads?: number; junk?: number; meetings?: number; files?: number };
+  looked: { threads?: number; junk?: number; meetings?: number; files?: number; known?: number };
 }
 
 /** People › Map. */
@@ -269,6 +287,10 @@ export interface MapNode {
   weight: number;
   ref?: string;
   company?: string;
+  /** People: the person said which company they are at. */
+  placed?: boolean;
+  /** People and companies: the projects whose new mail they are filed into. */
+  claims?: string[];
   who?: 'them' | 'me';
   due?: string;
 }

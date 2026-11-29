@@ -572,6 +572,13 @@
    "status": "pass"
   },
   {
+   "id": "live-belong",
+   "file": "e2e/live/live-belong.cjs",
+   "covers": "in the browser on a real workspace: a scan finds the same work as a project made by hand and offers it as an addition with its new threads; a file moved out before keeping, listed with Put back; Create and add says what was made and added to; the threads go into the project made by hand and no second project is made; the moved file is in no project; on the map a person on personal mail put at a company, the panel saying so, then put in a project with their threads filed now; a project merged into another from its menu, archived into it with its threads",
+   "checks": 13,
+   "status": "pass"
+  },
+  {
    "id": "live-verify",
    "file": "e2e/live/live-verify.cjs",
    "covers": "in the browser, on a server that requires address confirmation: a new account is told to confirm its address, is not signed in, can't get in with the password alone, and is signed in by opening the link sent to it",
@@ -646,6 +653,13 @@
    "covers": "detecting projects: threads grouped by outside company or personal address and colleagues by a shared rare subject word, junk and one-offs left out, files joined by owner domain and name, nothing written anywhere; the model's names and splits held to the subjects it was shown (out-of-range numbers, unknown kinds, long text and extra parts dropped); only a role that may work starts a scan, one at a time, another workspace sees and applies nothing; keeping, renaming, merging and dropping make projects like the New project dialog with their threads, files and keys, applying twice refused, findings cleared once applied; a merge into something dropped and an unknown choice refused; new mail filed into the one project that claims its people and not when two do; findings deleted on disconnect",
    "status": "pass",
    "result": "Nov 18, 2026: 9 of 9, with matching a file by what it says."
+  },
+  {
+   "id": "api-belong",
+   "file": "server/test/belong.test.ts",
+   "covers": "what belongs to what: a scan finds the same work as a project made by hand (its client), offers what is new for it, adds the threads and whose mail it is when kept, and leaves out a group that is already all there; a found group added to any open project; a file moved before keeping stays where it was put (another project, or none) whatever Timmy's own linking says later; only into an open project; one project merged into another with its threads, to-dos, invoices, linked files and whose mail goes there, the first archived with its folder, refused into itself, into a closed one, by a read-only role and as a plain command; on the map a file put in another project or in none stays there, 404 and 400 for an unknown file or a closed project, 403 for a read-only role; a person put at a company counts as that company's on the map, in the next scan and for their new mail, and at none as their own; a person put in a project has their unfiled mail filed now and their new mail after, taken out it isn't, and what was filed stays; a project that claims the person wins over one that claims their company",
+   "tests": 7,
+   "status": "pass"
   },
   {
    "id": "live-projects",
